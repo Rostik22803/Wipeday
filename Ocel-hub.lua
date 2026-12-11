@@ -138,33 +138,29 @@ local function button(parent, title, props, fn)
 end
 button(header, "—", {Position = UDim2.new(1,-82,0,18), Size = UDim2.fromOffset(28,28)}, function() window.Visible = false end)
 button(header, "×", {Position = UDim2.new(1,-46,0,18), Size = UDim2.fromOffset(28,28)}, function() hub.unload() end)
-local launcher_drag, launcher_start, launcher_origin, launcher_moved
-local launcher_block_until = 0
+local launcher_suppress_until = 0
 local launcher = button(gui, "OCEL", {Position = UDim2.new(0,14,0.5,-22), Size = UDim2.fromOffset(62,38)}, function()
-    if not launcher_moved and os.clock() >= launcher_block_until then window.Visible = not window.Visible end
+    if os.clock() >= launcher_suppress_until then window.Visible = not window.Visible end
 end)
-connect(launcher.InputBegan,function(input)
-    if launcher_drag then return end
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        launcher_drag = input;launcher_start = Vector2.new(input.Position.X,input.Position.Y)
-        launcher_origin = launcher.AbsolutePosition;launcher_moved = false
+local launcher_input, launcher_start, launcher_position, launcher_moved
+connect(launcher.InputBegan,function(i)
+    if not launcher_input and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+        launcher_input = i;launcher_start = i.Position
+        launcher_position = launcher.AbsolutePosition-overlay.AbsolutePosition;launcher_moved = false
     end
 end)
-connect(Input.InputChanged,function(input)
-    if not launcher_drag then return end
-    if input ~= launcher_drag and not (input.UserInputType == Enum.UserInputType.MouseMovement and launcher_drag.UserInputType == Enum.UserInputType.MouseButton1) then return end
-    local delta = Vector2.new(input.Position.X,input.Position.Y)-launcher_start
-    if not launcher_moved and delta.Magnitude < 6 then return end
-    launcher_moved = true
-    local area = overlay.AbsoluteSize
-    local position = launcher_origin+delta
-    launcher.Position = UDim2.fromOffset(math.clamp(position.X,0,math.max(0,area.X-launcher.AbsoluteSize.X)),
-        math.clamp(position.Y,0,math.max(0,area.Y-launcher.AbsoluteSize.Y)))
+connect(Input.InputChanged,function(i)
+    if not launcher_input or not (i == launcher_input or i.UserInputType == Enum.UserInputType.MouseMovement and launcher_input.UserInputType == Enum.UserInputType.MouseButton1) then return end
+    local delta = i.Position-launcher_start
+    if not launcher_moved and Vector2.new(delta.X,delta.Y).Magnitude < 6 then return end
+    launcher_moved = true;launcher_suppress_until = math.huge
+    local bounds = overlay.AbsoluteSize-launcher.AbsoluteSize
+    launcher.Position = UDim2.fromOffset(math.clamp(launcher_position.X+delta.X,0,math.max(0,bounds.X)),math.clamp(launcher_position.Y+delta.Y,0,math.max(0,bounds.Y)))
 end)
-connect(Input.InputEnded,function(input)
-    if input == launcher_drag then
-        if launcher_moved then launcher_block_until = os.clock()+0.2 end
-        launcher_drag = nil
+connect(Input.InputEnded,function(i)
+    if i == launcher_input then
+        if launcher_moved then launcher_suppress_until = os.clock()+0.2 end
+        launcher_input = nil
     end
 end)
 local sidebar = create("Frame", {Position = UDim2.fromOffset(14,77), Size = UDim2.fromOffset(132,396), BorderSizePixel = 0}, window)
@@ -689,7 +685,6 @@ local function draw_record(p,r,camera)
     r.weapon.Visible = cfg.weapon_image and type(images[gun]) == "string"
     if r.weapon.Visible then
         r.weapon.Image = images[gun];r.weapon.Position = UDim2.fromOffset((min.X+max.X)/2-35,y)
-        r.weapon.Rotation = gun == "ak" and 180 or 0
         r.weapon.Size = UDim2.fromOffset(70,30);y = y+31
     end
     local armor_keys = {}
@@ -741,19 +736,17 @@ local function is_arm(part)
     end
     return name:find("arm",1,true) ~= nil or name:find("hand",1,true) ~= nil or name:find("sleeve",1,true) ~= nil
 end
-local materials = setmetatable({},{__mode = "k"})
-local function optical_part(part)
+local function is_sight_visual(part)
     local ancestor = part
     while ancestor and ancestor ~= workspace do
         local name = ancestor.Name:lower()
-        if name:find("reticle",1,true) or name:find("lens",1,true) or name:find("glass",1,true)
-            or name:find("holo",1,true) or name:find("scope",1,true) or name:find("sight",1,true) then return true end
-        if ancestor == part and part:FindFirstChild("Reticle") then return true end
-        if name == "viewmodel" then break end
+        if name:find("reticle",1,true) or name:find("lens",1,true) or name:find("glass",1,true) then return true end
         ancestor = ancestor.Parent
     end
+    -- A sight housing can carry a GUI; only optical surfaces and reticles are excluded.
     return false
 end
+local materials = setmetatable({},{__mode = "k"})
 local function restore_part(part,old)
     if part.Parent then
         part.Color = old.color;part.Material = old.material;part.MaterialVariant = old.variant
@@ -767,7 +760,7 @@ local function restore_part(part,old)
     end
 end
 local function apply_part_chams(part,arm)
-    if optical_part(part) then return end
+    if is_sight_visual(part) then return end
     local old = materials[part]
     if not old then
         old = {color = part.Color,material = part.Material,variant = part.MaterialVariant,reflectance = part.Reflectance,decals = {},surfaces = {}}
@@ -795,7 +788,7 @@ local skin_parts, skin_active_key, skin_active_root, skin_active_count = {},nil,
 local skin_visuals, skin_needs_refresh = {},false
 owns_weapon_visual = function(part)
     if typeof(part) ~= "Instance" or not part:IsA("BasePart") then return false end
-    if optical_part(part) then return false end
+    if is_sight_visual(part) then return false end
     local root = vm_root()
     if not root or not part:IsDescendantOf(root) then return false end
     if is_arm(part) then return cfg.hands_chams end
@@ -840,11 +833,11 @@ local function update_viewmodel_impl()
     local parts,weapon_parts = {},{}
     if root then
         for _,part in ipairs(root:GetDescendants()) do
-            if part:IsA("BasePart") then
+            if part:IsA("BasePart") and not is_sight_visual(part) then
                 local arm = is_arm(part)
                 table.insert(parts,{part,arm})
-                -- ADS hides weapon parts through LocalTransparencyModifier; that is not a new weapon.
-                if not arm and not optical_part(part) and part.Transparency < 1 then table.insert(weapon_parts,part) end
+                -- ADS and reloads change visibility without changing the weapon's identity.
+                if not arm then table.insert(weapon_parts,part) end
             end
         end
     end
@@ -862,14 +855,19 @@ local function update_viewmodel_impl()
         if gun and #weapon_parts > 0 and (root ~= preview_template_root or gun ~= preview_template_gun or #weapon_parts ~= preview_template_count) then
             local template = Instance.new("Model")
             template.Name = "OcelPreviewTemplate"
+            local camera = workspace.CurrentCamera
+            local rotation = camera and camera.CFrame.Rotation:Inverse() or CFrame.new()
             for _,part in ipairs(weapon_parts) do
-                local ok,copy = pcall(function() return part:Clone() end)
+                local ok,copy = pcall(function()
+                    if part.Transparency >= 1 or part.LocalTransparencyModifier >= 0.99 then return nil end
+                    return part:Clone()
+                end)
                 if ok and copy then
                     for _,child in ipairs(copy:GetDescendants()) do
                         if child:IsA("JointInstance") or child:IsA("Constraint") or child:IsA("LuaSourceContainer") then child:Destroy() end
                     end
                     copy.Anchored = true;copy.CanCollide = false;copy.CanTouch = false;copy.CanQuery = false
-                    copy.LocalTransparencyModifier = 0;copy.Parent = template
+                    copy.LocalTransparencyModifier = 0;copy.CFrame = rotation*copy.CFrame;copy.Parent = template
                 end
             end
             if #template:GetChildren() > 0 then
@@ -893,7 +891,7 @@ local function update_viewmodel_impl()
     for _,pair in ipairs(parts) do
         local part,arm = pair[1],pair[2]
         if arm and cfg.hands_chams or not arm and cfg.weapon_chams then
-            if part.Transparency < 1 and part.LocalTransparencyModifier < 0.99 then apply_part_chams(part,arm) end
+            apply_part_chams(part,arm)
         end
     end
 end
@@ -914,11 +912,19 @@ local function maintain_weapon_visuals()
         end
         if skin_needs_refresh then update_viewmodel() end
     end
+    -- Discover sight/attachment parts before rendering, including parts hidden during ADS transitions.
+    local root = vm_root()
+    if root and (cfg.hands_chams or cfg.weapon_chams) then
+        for _,part in ipairs(root:GetDescendants()) do
+            if part:IsA("BasePart") and not is_sight_visual(part) then
+                local arm = is_arm(part)
+                if (arm and cfg.hands_chams) or (not arm and cfg.weapon_chams) then apply_part_chams(part,arm) end
+            end
+        end
+    end
     for part in pairs(materials) do
         local arm = is_arm(part)
-        if part.Parent and not optical_part(part) and ((arm and cfg.hands_chams) or (not arm and cfg.weapon_chams)) then
-            apply_part_chams(part,arm)
-        else
+        if not root or not part:IsDescendantOf(root) or is_sight_visual(part) or not ((arm and cfg.hands_chams) or (not arm and cfg.weapon_chams)) then
             restore_part(part,materials[part]);materials[part] = nil
         end
     end
@@ -932,7 +938,7 @@ local function show_preview_model(preview,model)
     preview.CurrentCamera = camera
     local bounds,size = model:GetBoundingBox()
     local center = bounds.Position
-    local direction = size.X < size.Z and Vector3.new(1,0.12,-0.08) or Vector3.new(0.08,0.12,1)
+    local direction = size.X < size.Z and Vector3.new(1,0.08,-0.08) or Vector3.new(0.08,0.08,1)
     local function fit()
         if not preview.Parent then return end
         local aspect = preview.AbsoluteSize.X/math.max(preview.AbsoluteSize.Y,1)
@@ -993,11 +999,15 @@ rebuild_skins = function()
             Ambient = Color3.fromRGB(190,190,190),LightColor = Color3.new(1,1,1),LightDirection = Vector3.new(-1,-1,-1)},card)
         table.insert(skin_views,preview)
         local preview_status = text(card,"Загрузка…",10,{Size = UDim2.new(1,0,0,65),TextXAlignment = Enum.TextXAlignment.Center})
-        -- Try the held model first; asset builders can wait indefinitely for missing assets.
+        -- The game builder uses canonical offsets; held models include camera and animation rotation.
         task.spawn(function()
-            local fallback_ok,shown = pcall(fallback_preview,preview,gun,design.id or nil)
-            if fallback_ok and shown then preview_status.Visible = false;return end
-            if not fallback_ok then report("preview fallback",shown) end
+            local fallback_ok,shown
+            task.delay(1,function()
+                if not hub.alive or not preview.Parent or not preview_status.Visible then return end
+                fallback_ok,shown = pcall(fallback_preview,preview,gun,design.id or nil)
+                if fallback_ok and shown then preview_status.Visible = false end
+                if not fallback_ok then report("preview fallback",shown) end
+            end)
             for attempt = 1,3 do
                 if not hub.alive or not preview.Parent then return end
                 local ok,result = false,nil
@@ -1126,7 +1136,7 @@ connect(RunService.Heartbeat,function(dt)
         for _,key in ipairs({"recoil","scope","viewmodel","images","armor","skin_data","skin_kit","skin_view"}) do if not m[key] then table.insert(missing,key) end end
         diagnostic.Text = "Дамп: 110901334477993\nSilent: "..(hub.silent_ready and "Scope.reticleOffset подключён" or "ожидание Scope")..
             "\nМодули: "..(#missing == 0 and "подключены" or "нет "..table.concat(missing,", "))..
-            "\nRightShift / OCEL — открыть меню\nПКМ — обычный Aim; на телефоне отключи удержание ПКМ.\nСкинченжер меняет только локальный вид.\nDelta: требуется доступ к require игровых модулей."
+            "\nRightShift / OCEL — открыть меню\nПКМ — обычный Aim с удержанием\nСкинченжер меняет только локальный вид.\nDelta: требуется доступ к require игровых модулей."
         subtitle.Text = "MONOCHROME / "..(#missing == 0 and "MODULES CONNECTED" or "WAITING FOR MODULES")
         if m.skin_view and m.skin_view.flush then pcall(m.skin_view.flush) end
     end
