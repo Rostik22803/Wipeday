@@ -25,6 +25,7 @@ local cfg = {
     enemy_color = Color3.new(1, 1, 1), hands_color = Color3.new(1, 1, 1),
     weapon_color = Color3.new(1, 1, 1), chams_material = "Neon",
     no_recoil = false, no_spread = false, fullbright = false, world_tint = false,
+    custom_fov = false, camera_fov = 90,
     light_color = Color3.new(1, 1, 1), world_color = Color3.new(1, 1, 1),
     tracers = false, tracer_color = Color3.new(1, 1, 1), tracer_life = 0.5,
     skins = false, selected_skins = {}, accent = Color3.new(1, 1, 1),
@@ -308,6 +309,8 @@ local misc_page = page("Misc","04 / WORLD")
 section(misc_page,"WEAPON & WORLD")
 toggle(misc_page,"No Recoil", "no_recoil")
 toggle(misc_page,"No Spread / включая дробь", "no_spread")
+toggle(misc_page,"Кастомный FOV камеры", "custom_fov")
+slider(misc_page,"FOV камеры / градусы", "camera_fov",1,120,1)
 toggle(misc_page,"Fullbright", "fullbright")
 color(misc_page,"Цвет освещения", "light_color")
 toggle(misc_page,"Тонировка мира", "world_tint")
@@ -367,7 +370,7 @@ button(settings_page,"Загрузить настройки",{Size = UDim2.new(1
                 for gun,id in pairs(v) do if type(gun) == "string" and type(id) == "string" then cfg.selected_skins[gun] = id end end
             end
         end
-        local bounds = {fov={30,500},smooth={1,35},max_distance={100,3000},chams_alpha={0,0.9},tracer_life={0.1,2},roundness={0,16},ui_scale={0.65,1.3}}
+        local bounds = {fov={30,500},camera_fov={1,120},smooth={1,35},max_distance={100,3000},chams_alpha={0,0.9},tracer_life={0.1,2},roundness={0,16},ui_scale={0.65,1.3}}
         for k,b in pairs(bounds) do cfg[k] = math.clamp(cfg[k],b[1],b[2]) end
         skin_signature = "";apply_theme();status.Text = "Настройки загружены"
     else status.Text = "Не удалось прочитать конфиг: "..tostring(data) end
@@ -1099,10 +1102,25 @@ local function update_tracers(now)
 end
 local render_name = "OcelHubRender"
 local heartbeat_time, patch_time = 0,0
+local fov_camera, saved_fov
+local function restore_camera_fov()
+    if fov_camera then
+        pcall(function() fov_camera.FieldOfView = saved_fov end)
+        fov_camera, saved_fov = nil,nil
+    end
+end
+local function update_camera_fov(camera)
+    if fov_camera and (not cfg.custom_fov or camera ~= fov_camera) then restore_camera_fov() end
+    if cfg.custom_fov and camera then
+        if not fov_camera then fov_camera, saved_fov = camera,camera.FieldOfView end
+        camera.FieldOfView = math.clamp(cfg.camera_fov,1,120)
+    end
+end
 function hub.unload()
     if not hub.alive then return end
     hub.alive = false
     RunService:UnbindFromRenderStep(render_name)
+    restore_camera_fov()
     for _,c in ipairs(hub.connections) do c:Disconnect() end
     for i = #hub.patches,1,-1 do
         local p = hub.patches[i]
@@ -1145,6 +1163,7 @@ RunService:BindToRenderStep(render_name,Enum.RenderPriority.Last.Value+2,functio
     silent_x,silent_y = nil,nil
     if not hub.alive then return end
     local camera = workspace.CurrentCamera
+    update_camera_fov(camera)
     if not camera then return end
     local visuals_ok,visuals_err = pcall(maintain_weapon_visuals)
     if not visuals_ok then report("weapon visuals",visuals_err) end
